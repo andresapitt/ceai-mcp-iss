@@ -5,6 +5,9 @@ an AI assistant answer **"who is in space right now?"** and **"where is the ISS?
 using the free, no-API-key [Open Notify](http://open-notify.org/) service.
 
 Great as a first MCP demo: two live tools, zero credentials, always-changing data.
+It also ships a **live web map** of both crewed space stations (see below).
+
+![Live map of the ISS and Tiangong with crew tooltip](web/screenshot.png)
 
 ## Tools
 
@@ -135,3 +138,7 @@ of pointing at `dist/index.js`:
   protocol over **stdio** (stdout = protocol, stderr = logs).
 - Each tool does a single `fetch` to Open Notify and formats the result as text.
 - No API key, no auth, no rate-limit signup.
+
+## License
+
+[MIT](LICENSE) © 2026 Andrés Apitt
