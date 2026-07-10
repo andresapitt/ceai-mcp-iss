@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Who's in Space — Live Station Map</title>
+
+    <!-- Leaflet (map) + satellite.js (orbit propagation) — free, no API key -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/satellite.js@5.0.0/dist/satellite.min.js"></script>
+
+    <style>
+      :root { --panel: rgba(12, 18, 32, 0.85); }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+      #map { height: 100%; width: 100%; background: #0b1020; }
+
+      .overlay {
+        position: absolute; z-index: 1000; top: 16px; left: 16px;
+        background: var(--panel); color: #eef2ff; padding: 14px 18px;
+        border-radius: 12px; backdrop-filter: blur(6px);
+        box-shadow: 0 6px 24px rgba(0,0,0,.4); max-width: 320px;
+      }
+      .overlay h1 { margin: 0 0 6px; font-size: 18px; }
+      .overlay p  { margin: 4px 0; font-size: 13px; opacity: .9; }
+      .legend { margin-top: 10px; display: grid; gap: 6px; }
+      .legend .row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+      .legend .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+      .legend .where { opacity: .7; font-variant-numeric: tabular-nums; }
+      .hint { font-size: 12px; opacity: .7; margin-top: 10px; }
+
+      .sat-icon { font-size: 28px; line-height: 28px; text-align: center; }
+
+      .crew-tip { font-size: 13px; }
+      .crew-tip b { color: #1b3a6b; }
+      .crew-tip ul { margin: 4px 0 0; padding-left: 18px; }
+    </style>
+  </head>
+  <body>
+    <div class="overlay">
+      <h1>🛰️ Who's in Space</h1>
+      <p><span id="count">…</span> people in orbit, across these stations:</p>
+      <div class="legend" id="legend"></div>
+      <p class="hint">Hover a marker to see who's on board. Positions are
+        computed live from orbital data and update every second, leaving a
+        fading trail.</p>
+    </div>
+
+    <div id="map"></div>
+
+    <script>
+      // --- The stations we track ------------------------------------------
+      // `craft` matches the spacecraft name in Open Notify's astros.json so we
+      // can attach the right crew list to each one.
+      const STATIONS = [
+        { id: 25544, label: "ISS",           craft: "ISS",      color: "#6ea8fe" },
+        { id: 48274, label: "Tiangong (CSS)", craft: "Tiangong", color: "#ff7a7a" },
+      ];
+
+      const map = L.map("map", { worldCopyJump: true }).setView([0, 0], 2);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors",
+        maxZoom: 8,
+      }).addTo(map);
+
+      const TRAIL_MAX = 60; // ~1 minute of history at 1 point/second
+
+      // Build per-station runtime state (marker, trail, crew, satrec).
+      const state = STATIONS.map((s) => ({
+        ...s,
+        satrec: null,
+        crew: [],
+        trail: [],
+        trailLayer: L.layerGroup().addTo(map),
+        marker: null,
+        icon: L.divIcon({
+          className: "",
+          html:
+            `<div class="sat-icon" style="filter:drop-shadow(0 0 6px ${s.color})">🛰️</div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14],
+        }),
+      }));
+
+      let firstFix = true;
+
+      // --- Legend ----------------------------------------------------------
+      function renderLegend() {
+        document.getElementById("legend").innerHTML = state
+          .map(
+            (s) =>
+              `<div class="row"><span class="dot" style="background:${s.color}"></span>` +
+              `<span>${s.label}</span>` +
+              `<span class="where" id="where-${s.id}"></span></div>`
+          )
+          .join("");
+      }
+
+      // --- Tooltip ---------------------------------------------------------
+      function crewTooltip(s) {
+        if (!s.crew.length) return `<div class='crew-tip'>Crew loading…</div>`;
+        return (
+          `<div class='crew-tip'><b>Aboard ${s.label} (${s.crew.length})</b>` +
+          "<ul>" + s.crew.map((n) => `<li>${n}</li>`).join("") + "</ul></div>"
+        );
+      }
+
+      // --- Fading trail ----------------------------------------------------
+      function drawTrail(s) {
+        s.trailLayer.clearLayers();
+        for (let i = 1; i < s.trail.length; i++) {
+          const [aLat, aLon] = s.trail[i - 1];
+          const [bLat, bLon] = s.trail[i];
+          if (Math.abs(bLon - aLon) > 180) continue; // skip antimeridian wrap
+          const opacity = 0.1 + 0.7 * (i / s.trail.length);
+          L.polyline([s.trail[i - 1], s.trail[i]], {
+            color: s.color, weight: 3, opacity,
+          }).addTo(s.trailLayer);
+        }
+      }
+
+      // --- Orbit propagation ----------------------------------------------
+      // Turn a TLE + a moment in time into a ground latitude/longitude.
+      function positionAt(satrec, date) {
+        const pv = satellite.propagate(satrec, date);
+        if (!pv.position) return null;
+        const geo = satellite.eciToGeodetic(pv.position, satellite.gstime(date));
+        return [satellite.degreesLat(geo.latitude), satellite.degreesLong(geo.longitude)];
+      }
+
+      async function loadTle(s) {
+        try {
+          const text = await (await fetch(`/api/tle?id=${s.id}`)).text();
+          const lines = text.trim().split("\n").map((l) => l.trim());
+          const l1 = lines.find((l) => l.startsWith("1 "));
+          const l2 = lines.find((l) => l.startsWith("2 "));
+          s.satrec = satellite.twoline2satrec(l1, l2);
+        } catch (e) {
+          console.error(`TLE load failed for ${s.label}`, e);
+        }
+      }
+
+      // --- Crew (who is on each station) -----------------------------------
+      async function loadCrew() {
+        try {
+          const data = await (await fetch("/api/astros")).json();
+          document.getElementById("count").textContent = data.number;
+          const people = data.people || [];
+          for (const s of state) {
+            s.crew = people.filter((p) => p.craft === s.craft).map((p) => p.name);
+            if (s.marker) s.marker.setTooltipContent(crewTooltip(s));
+          }
+        } catch (e) {
+          console.error("crew fetch failed", e);
+        }
+      }
+
+      // --- Animation tick (local, no network) ------------------------------
+      function tick() {
+        const now = new Date();
+        const fixes = [];
+        for (const s of state) {
+          if (!s.satrec) continue;
+          const pos = positionAt(s.satrec, now);
+          if (!pos) continue;
+          fixes.push(pos);
+
+          if (!s.marker) {
+            s.marker = L.marker(pos, { icon: s.icon })
+              .addTo(map)
+              .bindTooltip(crewTooltip(s), { direction: "top", offset: [0, -12] });
+          } else {
+            s.marker.setLatLng(pos);
+          }
+
+          s.trail.push(pos);
+          if (s.trail.length > TRAIL_MAX) s.trail.shift();
+          drawTrail(s);
+
+          const where = document.getElementById(`where-${s.id}`);
+          if (where) where.textContent = `${pos[0].toFixed(1)}, ${pos[1].toFixed(1)}`;
+        }
+
+        if (firstFix && fixes.length) {
+          map.fitBounds(fixes, { padding: [60, 60], maxZoom: 3 });
+          firstFix = false;
+        }
+      }
+
+      // --- Boot ------------------------------------------------------------
+      renderLegend();
+      Promise.all(state.map(loadTle)).then(() => {
+        tick();
+        setInterval(tick, 1000);          // smooth local updates
+      });
+      loadCrew();
+      setInterval(loadCrew, 60000);        // crew changes rarely
+      setInterval(() => state.forEach(loadTle), 3600000); // refresh orbits hourly
+    </script>
+  </body>
+</html>

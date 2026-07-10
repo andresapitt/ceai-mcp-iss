@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "space-map",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["web/server.mjs"],
+      "port": 3000,
+      "autoPort": true
+    }
+  ]
+}
