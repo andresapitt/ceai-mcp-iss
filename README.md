@@ -7,6 +7,8 @@ using the free, no-API-key [Open Notify](http://open-notify.org/) service.
 Great as a first MCP demo: two live tools, zero credentials, always-changing data.
 It also ships a **live web map** of both crewed space stations (see below).
 
+**🌐 Live map (GitHub Pages):** https://andresapitt.github.io/ceai-mcp-iss/
+
 ![Live map of the ISS and Tiangong with crew tooltip](web/screenshot.png)
 
 ## Tools
@@ -45,6 +47,33 @@ How it works:
   without polling any API.
 - Map is Leaflet + OpenStreetMap. All libraries load from a CDN; everything is
   free and key-less. Set a different port with `PORT=8080 npm run web`.
+
+### Host the map on GitHub Pages
+
+GitHub Pages only serves **static files over HTTPS** — it can't run the Node
+proxy in `web/server.mjs`. So a static build lives in [`docs/`](docs/) that talks
+to the data sources directly:
+
+- **Positions** are fetched straight from **CelesTrak** (HTTPS + open CORS), so
+  the map stays fully live.
+- **Crew** comes from a committed snapshot, [`docs/crew.json`](docs/crew.json),
+  because Open Notify is HTTP-only and a browser on an HTTPS page blocks it as
+  "mixed content". Crew changes only every few months.
+
+**Enable it (one time):** repo **Settings → Pages → Build and deployment →
+Source: _Deploy from a branch_ → Branch: `main`, folder: `/docs` → Save.**
+After a minute the site is live at
+`https://andresapitt.github.io/ceai-mcp-iss/`.
+
+**To refresh the crew snapshot** (e.g. after a crew rotation):
+
+```bash
+curl -s http://api.open-notify.org/astros.json -o docs/crew.json
+git commit -am "Update crew snapshot" && git push
+```
+
+> The **MCP server itself cannot run on Pages** — it's a stdio process an AI
+> client launches, not a web page. Pages hosts only the visual map.
 
 ## Run the demo (see the MCP tools working)
 
